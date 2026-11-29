@@ -1,7 +1,7 @@
 {
   // Principal informations
   "name": "crons-client-worker",
-  "main": "src/index.js",
+  "main": "src/index.ts",
   "compatibility_date": "2026-07-19",
   "workers_dev": false,
   "compatibility_flags": ["nodejs_compat"],
