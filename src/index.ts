@@ -1,4 +1,5 @@
 import { checkHomeworks } from "./jobs/homeworks.js";
+import { checkGrades } from "./jobs/grades.js";
 import { purgeOldTasks } from "./jobs/purge.js";
 import { resetRecurringTasks } from "./jobs/recurrence.js";
 
@@ -7,25 +8,30 @@ import { resetRecurringTasks } from "./jobs/recurrence.js";
 // This worker is NOT meant to be reached from the public internet
 // (workers_dev: false). It runs entirely on Cloudflare Cron Triggers:
 //
-//   "0 * * * *"  hourly  → homework change detection + D1 purge
+//   "0 * * * *"  hourly  → homework + grade change detection, D1 purge
 //   "0 2 * * *"  daily   → trigger update-client-account via service binding
 //
 // Service bindings used:
-//   ED_CLIENT  → ed-client-worker      (ÉcoleDirecte homework list)
+//   ED_CLIENT  → ed-client-worker      (ÉcoleDirecte homework + grades)
 //   UPDATER    → update-client-account (worker redeploy trigger)
-//   TIMETABLE  → D1 "timetable"        (tasks / events purge)
-//   SCHOOL_DATA→ D1 "school_data"      (homeworks table)
+//   TIMETABLE  → D1 "timetable"        (tasks / events purge + device_tokens)
+//   SCHOOL_DATA→ D1 "school_data"      (homeworks + ed_marks tables)
+//
+// Push secrets (optional until configured): APNS_KEY_ID, APNS_TEAM_ID,
+// APNS_AUTH_KEY (+ APNS_TOPIC_* overrides), FCM_SERVICE_ACCOUNT.
 
 const CRON_HOURLY = "0 * * * *";
 const CRON_DAILY = "0 2 * * *";
 
 async function runHourlyJobs(env) {
-  const [homeworks, purge] = await Promise.allSettled([
+  const [homeworks, grades, purge] = await Promise.allSettled([
     checkHomeworks(env),
+    checkGrades(env),
     purgeOldTasks(env),
   ]);
   return {
     homeworks: homeworks.status === "fulfilled" ? homeworks.value : { error: homeworks.reason?.message },
+    grades: grades.status === "fulfilled" ? grades.value : { error: grades.reason?.message },
     purge: purge.status === "fulfilled" ? purge.value : { error: purge.reason?.message },
   };
 }
@@ -69,6 +75,7 @@ export default {
       try {
         let result;
         if (which === "homeworks") result = await checkHomeworks(env);
+        else if (which === "grades") result = await checkGrades(env);
         else if (which === "purge") result = await purgeOldTasks(env);
         else if (which === "update") result = await runDailyJobs(env);
         else result = { hourly: await runHourlyJobs(env), daily: await runDailyJobs(env) };

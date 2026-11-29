@@ -1,2 +1,15 @@
 # crois is fully configured through wrangler.jsonc bindings — no secrets needed.
 # This file exists only as a template for future internal-only variables.
+
+# Native push notifications (crons-client-worker → device_tokens)
+# Apple APNs (.p8 key from Apple Developer → Keys)
+# APNS_KEY_ID=
+# APNS_TEAM_ID=
+# APNS_AUTH_KEY=
+# Optional topic overrides (defaults: com.danielersen.lumaris[.mac/.watch])
+# APNS_TOPIC_IOS=
+# APNS_TOPIC_MACOS=
+# APNS_TOPIC_WATCHOS=
+# Firebase Cloud Messaging v1 (service account JSON)
+# FCM_SERVICE_ACCOUNT=
+# FCM_PROJECT_ID=

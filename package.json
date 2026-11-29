@@ -8,14 +8,16 @@
     "node": ">=20"
   },
   "type": "module",
-  "main": "src/index.js",
+  "main": "src/index.ts",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "check": "node --check src/index.js",
+    "check": "node --check src/index.ts",
     "predeploy": "node scripts/predeploy-d1.mjs"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261119.1",
+    "typescript": "^5.6.0",
     "wrangler": "^4.166.0"
   }
 }

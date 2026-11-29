@@ -102,7 +102,7 @@ export async function checkHomeworks(env) {
   await ensureTable(db);
 
   const { results: existingRows } = await db.prepare("SELECT * FROM homeworks").all();
-  const existing = new Map((existingRows || []).map((r) => [String(r.id_devoir), r]));
+  const existing = new Map<string, any>((existingRows || []).map((r: any) => [String(r.id_devoir), r]));
 
   const now = new Date().toISOString();
   const statements = [];
