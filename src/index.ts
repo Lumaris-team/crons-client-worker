@@ -1,6 +1,8 @@
 import { checkHomeworks } from "./jobs/homeworks.js";
 import { checkGrades } from "./jobs/grades.js";
+import { notifyPush } from "./jobs/notify.js";
 import { purgeOldTasks } from "./jobs/purge.js";
+import { purgeTrash } from "./jobs/trash_purge.js";
 import { resetRecurringTasks } from "./jobs/recurrence.js";
 
 // crons-client-worker — internal cron worker for Lumaris.
@@ -8,32 +10,31 @@ import { resetRecurringTasks } from "./jobs/recurrence.js";
 // This worker is NOT meant to be reached from the public internet
 // (workers_dev: false). It runs entirely on Cloudflare Cron Triggers:
 //
-//   "0 * * * *"  hourly  → homework + grade change detection, D1 purge
+//   "0 * * * *"  hourly  → D1 purge (ED grades/homeworks sync moved to
+//                        ed-client-worker's own 30-min EDsync cycle)
 //   "0 2 * * *"  daily   → trigger update-client-account via service binding
 //
 // Service bindings used:
-//   ED_CLIENT  → ed-client-worker      (ÉcoleDirecte homework + grades)
+//   ED_CLIENT  → ed-client-worker      (kept for manual /run?job=* debugging)
 //   UPDATER    → update-client-account (worker redeploy trigger)
 //   TIMETABLE  → D1 "timetable"        (tasks / events purge + device_tokens)
 //   SCHOOL_DATA→ D1 "school_data"      (homeworks + ed_marks tables)
 //
 // Push secrets (optional until configured): APNS_KEY_ID, APNS_TEAM_ID,
 // APNS_AUTH_KEY (+ APNS_TOPIC_* overrides), FCM_SERVICE_ACCOUNT.
+// The /run?job=notify endpoint is the push relay used by ed-client-worker's
+// EDsync — it owns no ED polling anymore.
 
+const CRON_MIDNIGHT = "0 0 * * *";
 const CRON_HOURLY = "0 * * * *";
 const CRON_DAILY = "0 2 * * *";
 
 async function runHourlyJobs(env) {
-  const [homeworks, grades, purge] = await Promise.allSettled([
-    checkHomeworks(env),
-    checkGrades(env),
-    purgeOldTasks(env),
-  ]);
-  return {
-    homeworks: homeworks.status === "fulfilled" ? homeworks.value : { error: homeworks.reason?.message },
-    grades: grades.status === "fulfilled" ? grades.value : { error: grades.reason?.message },
-    purge: purge.status === "fulfilled" ? purge.value : { error: purge.reason?.message },
-  };
+  // ED grades/homeworks detection moved into ed-client-worker's EDsync
+  // (every 30 min, session-warm). Running both would double-write ed_marks
+  // and double-notify — signatures have no unique constraint.
+  const purge = await purgeOldTasks(env).catch((e) => ({ error: e?.message }));
+  return { purge };
 }
 
 async function runDailyJobs(env) {
@@ -77,6 +78,11 @@ export default {
         if (which === "homeworks") result = await checkHomeworks(env);
         else if (which === "grades") result = await checkGrades(env);
         else if (which === "purge") result = await purgeOldTasks(env);
+        else if (which === "trash") result = await purgeTrash(env);
+        else if (which === "notify") {
+          const payload = await request.json().catch(() => ({}));
+          result = await notifyPush(env, payload || {});
+        }
         else if (which === "update") result = await runDailyJobs(env);
         else result = { hourly: await runHourlyJobs(env), daily: await runDailyJobs(env) };
         return Response.json({ ok: true, result });
@@ -91,6 +97,11 @@ export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil(
       (async () => {
+        if (event.cron === CRON_MIDNIGHT) {
+          const result = await purgeTrash(env);
+          console.log("[crons-client-worker] midnight trash purge:", JSON.stringify(result));
+          return;
+        }
         if (event.cron === CRON_DAILY) {
           const result = await runDailyJobs(env);
           console.log("[crons-client-worker] daily updater trigger:", JSON.stringify(result));
