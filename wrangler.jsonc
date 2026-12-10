@@ -11,10 +11,11 @@
   // no static assets.
 
   // Cron Triggers
-  //   "0 * * * *"  → hourly: homework diff + D1 purge
+  //   "0 0 * * *"  → midnight: trash purge (>30 days in bin, tasks + chapters)
+  //   "0 * * * *"  → hourly: D1 purge (ED sync lives in ed-client-worker)
   //   "0 2 * * *"  → daily 02:00: trigger update-client-account via binding
   "triggers": {
-    "crons": ["0 * * * *", "0 2 * * *"]
+    "crons": ["0 0 * * *", "0 * * * *", "0 2 * * *"]
   },
 
   // D1 databases (IDs resolved by update-client-account — see CONFIGURATION)
@@ -28,6 +29,11 @@
       "binding": "SCHOOL_DATA",
       "database_name": "school_data",
       "database_id": "__D1_ID_school_data__"
+    },
+    {
+      "binding": "SUBJECTS_DATA",
+      "database_name": "subjects_data",
+      "database_id": "__D1_ID_subjects_data__"
     }
   ],
 
