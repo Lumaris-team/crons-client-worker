@@ -58,7 +58,19 @@ async function runDailyJobs(env) {
   } catch (e) {
     updater = { error: e?.message || "updater trigger failed" };
   }
-  return { recurrence, updater };
+
+  // D1 schema sync runs as its own updater invocation: the redeploy pass
+  // above consumes the whole subrequest budget, so /storage cannot share it.
+  let dbSync;
+  try {
+    const res = await env.UPDATER.fetch("https://updater.internal/api/internal/sync-databases", {
+      method: "POST",
+    });
+    dbSync = { status: res.status };
+  } catch (e) {
+    dbSync = { error: e?.message || "db sync trigger failed" };
+  }
+  return { recurrence, updater, dbSync };
 }
 
 export default {
