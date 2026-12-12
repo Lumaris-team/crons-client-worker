@@ -47,30 +47,19 @@ async function runDailyJobs(env) {
     recurrence = { error: e?.message || "recurrence reset failed" };
   }
 
-  // Fire-and-forget trigger: the updater answers 202 immediately and keeps
-  // deploying in the background via ctx.waitUntil on its side.
+  // Fire-and-forget trigger: the updater answers 202 immediately and fans
+  // out every job (workers, D1 schema, AI gateways, subjects) as parallel
+  // self-requests — each leg runs in its own invocation via ctx.waitUntil.
   let updater;
   try {
-    const res = await env.UPDATER.fetch("https://updater.internal/api/internal/update-workers", {
+    const res = await env.UPDATER.fetch("https://updater.internal/api/internal/all", {
       method: "POST",
     });
     updater = { status: res.status };
   } catch (e) {
     updater = { error: e?.message || "updater trigger failed" };
   }
-
-  // D1 schema sync runs as its own updater invocation: the redeploy pass
-  // above consumes the whole subrequest budget, so /storage cannot share it.
-  let dbSync;
-  try {
-    const res = await env.UPDATER.fetch("https://updater.internal/api/internal/sync-databases", {
-      method: "POST",
-    });
-    dbSync = { status: res.status };
-  } catch (e) {
-    dbSync = { error: e?.message || "db sync trigger failed" };
-  }
-  return { recurrence, updater, dbSync };
+  return { recurrence, updater };
 }
 
 export default {
