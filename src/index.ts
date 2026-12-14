@@ -10,7 +10,8 @@ import { resetRecurringTasks } from "./jobs/recurrence.js";
 // This worker is NOT meant to be reached from the public internet
 // (workers_dev: false). It runs entirely on Cloudflare Cron Triggers:
 //
-//   "0 * * * *"  hourly  → D1 purge (ED grades/homeworks sync moved to
+//   "0 * * * *"  hourly  → archive tasks/events >7j vers la corbeille
+//                        (ED grades/homeworks sync moved to
 //                        ed-client-worker's own 30-min EDsync cycle)
 //   "0 2 * * *"  daily   → trigger update-client-account via service binding
 //
