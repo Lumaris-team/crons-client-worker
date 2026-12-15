@@ -47,6 +47,22 @@ async function signatureOf(devoir) {
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Jamais de nom de professeur en D1 — champs identifiant l'enseignant
+// retirés du JSON brut avant stockage (signatures calculées sur le brut).
+const TEACHER_KEY = /^(enseignant|professeur|teacher|formateur|personnel|auteur|author|created_by|id_auteur|id_author)$/i;
+function stripTeacherNames(value) {
+  if (Array.isArray(value)) return value.map(stripTeacherNames);
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (TEACHER_KEY.test(k)) continue;
+      out[k] = stripTeacherNames(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 // Flatten { data: { "YYYY-MM-DD": [devoir, ...] } } into a Map keyed by idDevoir.
 function flattenHomeworks(payload) {
   const map = new Map();
@@ -121,7 +137,7 @@ export async function checkHomeworks(env) {
               first_seen, last_seen, last_changed, raw)
            VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)`
         ).bind(id, date ?? null, signature, fields.title, fields.subject,
-               fields.done, now, now, now, stableStringify(devoir))
+               fields.done, now, now, now, stableStringify(stripTeacherNames(devoir)))
       );
       stats.inserted++;
       continue;
@@ -138,7 +154,7 @@ export async function checkHomeworks(env) {
              is_new = 1, deleted = 0, last_seen = ?, last_changed = ?, raw = ?
            WHERE id_devoir = ?`
         ).bind(date ?? null, signature, fields.title, fields.subject,
-               fields.done, now, now, stableStringify(devoir), id)
+               fields.done, now, now, stableStringify(stripTeacherNames(devoir)), id)
       );
       if (wasDeleted) stats.restored++;
       else stats.modified++;
