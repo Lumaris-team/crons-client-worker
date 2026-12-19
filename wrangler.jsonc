@@ -34,6 +34,11 @@
       "binding": "SUBJECTS_DATA",
       "database_name": "subjects_data",
       "database_id": "76bb4641-3e6b-446e-ba44-61471c028dac"
+    },
+    {
+      "binding": "settings",
+      "database_name": "settings",
+      "database_id": "3d41d88a-e2f3-4b30-bfec-97fc49a4004a"
     }
   ],
 
@@ -46,6 +51,10 @@
     {
       "binding": "UPDATER",
       "service": "update-client-account"
+    },
+    {
+      "binding": "AI_CLIENT",
+      "service": "ai-client-worker"
     }
   ],
 

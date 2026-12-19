@@ -4,6 +4,7 @@ import { notifyPush } from "./jobs/notify.js";
 import { purgeOldTasks } from "./jobs/purge.js";
 import { purgeTrash } from "./jobs/trash_purge.js";
 import { resetRecurringTasks } from "./jobs/recurrence.js";
+import { checkAiModels } from "./jobs/ai_models.js";
 
 // crons-client-worker — internal cron worker for Lumaris.
 //
@@ -20,6 +21,8 @@ import { resetRecurringTasks } from "./jobs/recurrence.js";
 //   UPDATER    → update-client-account (worker redeploy trigger)
 //   TIMETABLE  → D1 "timetable"        (tasks / events purge + device_tokens)
 //   SCHOOL_DATA→ D1 "school_data"      (homeworks + ed_marks tables)
+//   SETTINGS   → D1 "settings"         (workspace_prefs + account_notifications)
+//   AI_CLIENT  → ai-client-worker      (live AI model catalogs)
 //
 // Push secrets (optional until configured): APNS_KEY_ID, APNS_TEAM_ID,
 // APNS_AUTH_KEY (+ APNS_TOPIC_* overrides), FCM_SERVICE_ACCOUNT.
@@ -48,6 +51,9 @@ async function runDailyJobs(env) {
     recurrence = { error: e?.message || "recurrence reset failed" };
   }
 
+  // Warns users whose chosen AI model disappeared from its provider catalog.
+  const aiModels = await checkAiModels(env).catch((e) => ({ error: e?.message || "ai model check failed" }));
+
   // Fire-and-forget trigger: the updater answers 202 immediately and fans
   // out every job (workers, D1 schema, AI gateways, subjects) as parallel
   // self-requests — each leg runs in its own invocation via ctx.waitUntil.
@@ -60,7 +66,7 @@ async function runDailyJobs(env) {
   } catch (e) {
     updater = { error: e?.message || "updater trigger failed" };
   }
-  return { recurrence, updater };
+  return { recurrence, aiModels, updater };
 }
 
 export default {
@@ -85,6 +91,7 @@ export default {
           const payload = await request.json().catch(() => ({}));
           result = await notifyPush(env, payload || {});
         }
+        else if (which === "ai-models") result = await checkAiModels(env);
         else if (which === "update") result = await runDailyJobs(env);
         else result = { hourly: await runHourlyJobs(env), daily: await runDailyJobs(env) };
         return Response.json({ ok: true, result });
