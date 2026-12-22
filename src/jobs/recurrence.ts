@@ -54,7 +54,7 @@ function easterSunday(y: number) {
   const day = ((h + l - 7 * m + 114) % 31) + 1;
   return { month, day };
 }
-const FR_HOLIDAY_FIXED = new Set(["1-1", "5-1", "8-5", "14-7", "15-8", "1-11", "11-11", "25-12"]);
+const FR_HOLIDAY_FIXED = new Set(["1-1", "5-1", "5-8", "7-14", "8-15", "11-1", "11-11", "12-25"]);
 function isFrenchHoliday(y: number, m: number, d: number) {
   if (FR_HOLIDAY_FIXED.has(`${m}-${d}`)) return true;
   const e = easterSunday(y);
@@ -119,12 +119,12 @@ function parseDoneDates(v) {
   } catch { return new Set(); }
 }
 
-function nextPendingDate(row, doneSet, from) {
+export function nextPendingDate(row, doneSet, from) {
   const rule = recRule(row);
   if (rule.freq === "custom" || !rule.freq) {
     if (!rule.anchor) return null;
     const ad = ymdUTC(rule.anchor);
-    return ad >= from && !doneSet.has(ad) ? ad : null;
+    return ad >= from && !doneSet.has(ad) && !skipExcluded(rule.rec, ad) ? ad : null;
   }
   const start = new Date(`${from}T00:00:00Z`);
   const limit = new Date(start.getTime() + HORIZON_DAYS * 86400000);
@@ -141,10 +141,8 @@ export async function resetRecurringTasks(env) {
 
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
-  // 1-day floor: users up to UTC+14 are already on "tomorrow" while UTC is
-  // still on today — the pointer must never sit in a day the client has
-  // already passed. Toggle requests recompute with the client's local day.
-  const floorKey = ymdUTC(new Date(today.getTime() - 86400000));
+  // UTC default for older clients. List and toggle use the caller’s local date.
+  const floorKey = ymdUTC(today);
   const doneCutoff = ymdUTC(new Date(Date.now() - DONE_RETENTION_DAYS * 86400000));
 
   const results = {};
@@ -152,7 +150,7 @@ export async function resetRecurringTasks(env) {
     let rows = [];
     try {
       const res = await db
-        .prepare(`SELECT task_id, frequency, remind_date, additional_data, done_dates FROM ${table}`)
+        .prepare(`SELECT task_id, frequency, remind_date, additional_data, done_dates, next_date FROM ${table}`)
         .all();
       rows = res?.results || [];
     } catch {
@@ -172,8 +170,8 @@ export async function resetRecurringTasks(env) {
       if (doneChanged) pruned += doneSet.size - kept.length;
       if ((row.next_date || null) !== next || doneChanged) {
         stmts.push(
-          db.prepare(`UPDATE ${table} SET next_date = ?, done_dates = ? WHERE task_id = ?`)
-            .bind(next, JSON.stringify(kept), Number(row.task_id))
+          db.prepare(`UPDATE ${table} SET next_date = ?, done_dates = ? WHERE task_id = ? AND done_dates IS ? AND additional_data IS ? AND remind_date IS ? AND frequency IS ?`)
+            .bind(next, JSON.stringify(kept), Number(row.task_id), row.done_dates ?? null, row.additional_data ?? null, row.remind_date ?? null, row.frequency ?? null)
         );
         updated++;
       }
