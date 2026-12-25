@@ -3,6 +3,7 @@
   "name": "crons-client-worker",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-19",
+  "preview_urls": false,
   "workers_dev": false,
   "compatibility_flags": ["nodejs_compat"],
 
@@ -65,7 +66,7 @@
     "logs": {
       "enabled": true,
       "head_sampling_rate": 1,
-      "invocation_logs": true
+      "invocation_logs": false
     }
   }
 }

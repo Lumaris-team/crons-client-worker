@@ -5,7 +5,7 @@
 // account_notifications). Catalog failures are skipped, never notified, so a
 // provider outage does not produce false alerts.
 
-const PROVIDERS = ["gemini", "groq", "workers"];
+const PROVIDERS = ["gemini", "groq", "workers", "openai", "anthropic", "openrouter"];
 const KIND = "ai_model_unavailable";
 const DEDUPE_DAYS = 7;
 
