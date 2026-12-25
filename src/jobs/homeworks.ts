@@ -91,7 +91,7 @@ function extractFields(devoir) {
   return {
     title: typeof title === "string" ? title : title != null ? String(title) : null,
     subject: typeof subject === "string" ? subject : subject != null ? String(subject) : null,
-    done: doneRaw ? 1 : 0,
+    done: [1,true,"1","true"].includes(doneRaw) ? 1 : 0,
   };
 }
 
@@ -107,6 +107,7 @@ export async function checkHomeworks(env) {
   const payload = await res.json().catch(() => null);
 
   // QCM 2FA pending or ED error — skip this run, try again next hour.
+  if (payload?._mirror) return { skipped:"offline mirror" };
   if (payload?.qcm_required) return { skipped: "qcm_required" };
   if (payload?.error) return { error: payload.error };
 

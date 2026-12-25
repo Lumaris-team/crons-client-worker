@@ -72,6 +72,7 @@ async function runDailyJobs(env) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.origin !== "https://crons.internal") return new Response(null, {status:404});
 
     // Health check — only reachable through bindings / wrangler dev.
     if (url.pathname === "/health" && request.method === "GET") {
@@ -107,19 +108,16 @@ export default {
     ctx.waitUntil(
       (async () => {
         if (event.cron === CRON_MIDNIGHT) {
-          const result = await purgeTrash(env);
-          console.log("[crons-client-worker] midnight trash purge:", JSON.stringify(result));
+          await purgeTrash(env);
           return;
         }
         if (event.cron === CRON_DAILY) {
-          const result = await runDailyJobs(env);
-          console.log("[crons-client-worker] daily updater trigger:", JSON.stringify(result));
+          await runDailyJobs(env);
           return;
         }
-        const result = await runHourlyJobs(env);
-        console.log(`[crons-client-worker] hourly (${event.cron}):`, JSON.stringify(result));
+        await runHourlyJobs(env);
       })().catch((e) => {
-        console.error("[crons-client-worker] scheduled error:", e?.stack || e);
+        console.error("[crons-client-worker] scheduled error");
         throw e;
       })
     );

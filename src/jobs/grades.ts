@@ -106,6 +106,7 @@ export async function checkGrades(env) {
   });
   const grades = await res.json().catch(() => null);
 
+  if (grades?._mirror) return { skipped:"offline mirror" };
   if (grades?.qcm_required) return { skipped: "qcm_required" };
   if (!grades || typeof grades !== "object" || grades.error) {
     return { error: grades?.error || "invalid grades payload" };

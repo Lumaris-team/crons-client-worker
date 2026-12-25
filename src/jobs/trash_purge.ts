@@ -38,5 +38,13 @@ export async function purgeTrash(env) {
     out.subjects_data = { skipped: "SUBJECTS_DATA binding missing" };
   }
 
+  if (env.SCHOOL_DATA) {
+    try {
+      const result = await env.SCHOOL_DATA.prepare(
+        "DELETE FROM ed_imports WHERE datetime(created_at) IS NULL OR datetime(created_at) <= datetime('now','-7 days') OR id < (SELECT MAX(id) FROM ed_imports)"
+      ).run();
+      out.ed_imports = {deleted:result?.meta?.changes || 0};
+    } catch { out.ed_imports = {error:"snapshot_cleanup_unavailable"}; }
+  }
   return out;
 }
