@@ -5,6 +5,8 @@ import { purgeOldTasks } from "./jobs/purge.js";
 import { purgeTrash } from "./jobs/trash_purge.js";
 import { resetRecurringTasks } from "./jobs/recurrence.js";
 import { checkAiModels } from "./jobs/ai_models.js";
+import { checkSecurity } from "./jobs/security.js";
+import { logInfo, logWarn, logError, errMsg, job } from "./log.js";
 
 // crons-client-worker — internal cron worker for Lumaris.
 //
@@ -34,38 +36,50 @@ const CRON_HOURLY = "0 * * * *";
 const CRON_DAILY = "0 2 * * *";
 
 async function runHourlyJobs(env) {
+  const t0 = Date.now();
   // ED grades/homeworks detection moved into ed-client-worker's EDsync
   // (every 30 min, session-warm). Running both would double-write ed_marks
   // and double-notify — signatures have no unique constraint.
-  const purge = await purgeOldTasks(env).catch((e) => ({ error: e?.message }));
-  return { purge };
+  const purge = await job("purge", () => purgeOldTasks(env)).catch((e) => ({ error: errMsg(e) }));
+  // Journal des logins → alertes sécurité dans le centre de notifications.
+  const security = await job("security", () => checkSecurity(env)).catch((e) => ({ error: errMsg(e) }));
+  logInfo("cron.hourly.done", { ms: Date.now() - t0, purge: !!(purge as any)?.error, security: !!(security as any)?.error });
+  return { purge, security };
 }
 
 async function runDailyJobs(env) {
+  const t0 = Date.now();
   // Recurring reset must run BEFORE the updater trigger so a redeploy of
   // this very worker can't kill it mid-flight.
   let recurrence = null;
   try {
-    recurrence = await resetRecurringTasks(env);
+    recurrence = await job("recurrence", () => resetRecurringTasks(env));
   } catch (e) {
-    recurrence = { error: e?.message || "recurrence reset failed" };
+    recurrence = { error: errMsg(e) || "recurrence reset failed" };
   }
 
   // Warns users whose chosen AI model disappeared from its provider catalog.
-  const aiModels = await checkAiModels(env).catch((e) => ({ error: e?.message || "ai model check failed" }));
+  const aiModels = await job("ai-models", () => checkAiModels(env)).catch((e) => ({ error: errMsg(e) || "ai model check failed" }));
 
   // Fire-and-forget trigger: the updater answers 202 immediately and fans
   // out every job (workers, D1 schema, AI gateways, subjects) as parallel
   // self-requests — each leg runs in its own invocation via ctx.waitUntil.
   let updater;
   try {
-    const res = await env.UPDATER.fetch("https://updater.internal/api/internal/all", {
+    const res: any = await job("updater-trigger", () => env.UPDATER.fetch("https://updater.internal/api/internal/all", {
       method: "POST",
-    });
+    }));
     updater = { status: res.status };
   } catch (e) {
-    updater = { error: e?.message || "updater trigger failed" };
+    updater = { error: errMsg(e) || "updater trigger failed" };
+    logWarn("cron.daily.updater_failed", { error: updater.error });
   }
+  logInfo("cron.daily.done", {
+    ms: Date.now() - t0,
+    recurrence_error: !!(recurrence as any)?.error,
+    ai_models_error: !!(aiModels as any)?.error,
+    updater_status: updater?.status ?? null,
+  });
   return { recurrence, aiModels, updater };
 }
 
@@ -82,22 +96,26 @@ export default {
     // Manual trigger for debugging (internal binding calls only).
     if (url.pathname === "/run" && request.method === "POST") {
       const which = url.searchParams.get("job") || "all";
+      const t0 = Date.now();
       try {
         let result;
-        if (which === "homeworks") result = await checkHomeworks(env);
-        else if (which === "grades") result = await checkGrades(env);
-        else if (which === "purge") result = await purgeOldTasks(env);
-        else if (which === "trash") result = await purgeTrash(env);
+        if (which === "homeworks") result = await job("homeworks", () => checkHomeworks(env));
+        else if (which === "grades") result = await job("grades", () => checkGrades(env));
+        else if (which === "purge") result = await job("purge", () => purgeOldTasks(env));
+        else if (which === "trash") result = await job("trash", () => purgeTrash(env));
         else if (which === "notify") {
           const payload = await request.json().catch(() => ({}));
-          result = await notifyPush(env, payload || {});
+          result = await job("notify", () => notifyPush(env, payload || {}));
         }
-        else if (which === "ai-models") result = await checkAiModels(env);
+        else if (which === "ai-models") result = await job("ai-models", () => checkAiModels(env));
+        else if (which === "security") result = await job("security", () => checkSecurity(env));
         else if (which === "update") result = await runDailyJobs(env);
         else result = { hourly: await runHourlyJobs(env), daily: await runDailyJobs(env) };
+        logInfo("cron.manual.done", { job: which, ms: Date.now() - t0 });
         return Response.json({ ok: true, result });
       } catch (e) {
-        return Response.json({ ok: false, error: e?.message }, { status: 500 });
+        logError("cron.manual.failed", { job: which, error: errMsg(e) });
+        return Response.json({ ok: false, error: errMsg(e) }, { status: 500 });
       }
     }
 
@@ -105,19 +123,24 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
+    const cron = event.cron;
+    const t0 = Date.now();
+    logInfo("cron.scheduled.start", { cron });
     ctx.waitUntil(
       (async () => {
-        if (event.cron === CRON_MIDNIGHT) {
-          await purgeTrash(env);
+        if (cron === CRON_MIDNIGHT) {
+          await job("trash", () => purgeTrash(env));
           return;
         }
-        if (event.cron === CRON_DAILY) {
+        if (cron === CRON_DAILY) {
           await runDailyJobs(env);
           return;
         }
         await runHourlyJobs(env);
-      })().catch((e) => {
-        console.error("[crons-client-worker] scheduled error");
+      })().then(() => {
+        logInfo("cron.scheduled.done", { cron, ms: Date.now() - t0 });
+      }).catch((e) => {
+        logError("cron.scheduled.failed", { cron, ms: Date.now() - t0, error: errMsg(e) });
         throw e;
       })
     );

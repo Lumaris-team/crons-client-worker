@@ -15,6 +15,8 @@
 // returns { sent, failed, invalid } — invalid tokens should be disabled in
 // device_tokens by the caller.
 
+import { logWarn, errMsg } from "./log.js";
+
 const APNS_HOST = "https://api.push.apple.com";
 const APNS_JWT_TTL_S = 50 * 60; // Apple requires < 60 min
 const FCM_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -118,7 +120,7 @@ async function sendApns(env, token: string, platform: string, payload: { title: 
   // 400 BadDeviceToken / 410 Unregistered → token is dead.
   if (res.status === 400 || res.status === 410) return { ok: false, invalid: true };
   const text = await res.text().catch(() => "");
-  console.error("Notification delivery failed");
+  logWarn("push.apns.failed", { status: res.status, detail: text.slice(0, 200) });
   return { ok: false };
 }
 
@@ -166,7 +168,7 @@ async function fcmAccessToken(env): Promise<string | null> {
   });
   const data: any = await res.json().catch(() => null);
   if (!res.ok || !data?.access_token) {
-    console.error("Notification delivery failed");
+    logWarn("push.fcm.token_failed", { status: res.status });
     return null;
   }
   fcmTokenCache = { token: data.access_token, exp: now * 1000 + (data.expires_in || 3600) * 1000 };
@@ -195,7 +197,7 @@ async function sendFcm(env, token: string, payload: { title: string; body: strin
   if (code === "UNREGISTERED" || code === "INVALID_ARGUMENT" || code === "NOT_FOUND" || res.status === 404) {
     return { ok: false, invalid: true };
   }
-  console.error("Notification delivery failed");
+  logWarn("push.fcm.failed", { status: res.status, code: code ?? null });
   return { ok: false };
 }
 
@@ -227,7 +229,7 @@ export async function sendPush(env, tokens: { platform: string; push_token: stri
       }
     } catch (e) {
       result.failed++;
-      console.error("Notification delivery failed");
+      logWarn("push.token.failed", { error: errMsg(e) });
     }
   });
   await Promise.allSettled(jobs);

@@ -11,11 +11,13 @@
 
 import { sendPush, pushConfigured } from "../push.js";
 
-const PERIODS = ["trimestre1", "trimestre2", "trimestre3", "examen_blanc", "annee"];
+const PERIODS = ["trimestre1", "trimestre2", "trimestre3", "semestre1", "semestre2", "examen_blanc", "annee"];
 const PERIOD_LABELS: Record<string, string> = {
   trimestre1: "Trimestre 1",
   trimestre2: "Trimestre 2",
   trimestre3: "Trimestre 3",
+  semestre1: "Semestre 1",
+  semestre2: "Semestre 2",
   examen_blanc: "Examen blanc",
   annee: "Année",
 };
@@ -117,6 +119,15 @@ export async function checkGrades(env) {
 
   const db = env.SCHOOL_DATA;
   await ensureMarksTable(db);
+
+  // Purge rows whose period key the current scheme no longer emits.
+  const validPeriods = Object.keys(grades).filter((k) =>
+    /^(?:trimestre|semestre)\d+$|^examen_blanc$|^annee$/.test(k));
+  if (validPeriods.length) {
+    const ph = validPeriods.map(() => "?").join(",");
+    await db.prepare(`DELETE FROM ed_marks WHERE source = 'ed' AND periode NOT IN (${ph})`)
+      .bind(...validPeriods).run();
+  }
 
   const { results: seenRows } = await db
     .prepare("SELECT signature FROM ed_marks WHERE source = 'ed' AND signature IS NOT NULL")
