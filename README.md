@@ -16,7 +16,10 @@ Internal cron and maintenance worker for Lumaris. It has no public URL and is re
 
 The hourly task purge removes tasks and events whose reminder date is more than seven days old. Recurring definitions are preserved. The midnight trash purge removes entries older than thirty days.
 
-At 02:00 the worker POSTs the updater's internal trigger, which responds immediately and runs deployment work in the background.
+At 02:00 the worker POSTs the updater's internal trigger and waits for the full
+deployment report. The scheduled handler returns its promise directly, so the
+job uses the Cron Trigger's 15-minute window instead of a 30-second
+`waitUntil` continuation.
 
 ## Bindings
 

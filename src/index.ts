@@ -54,15 +54,20 @@ async function runDailyJobs(env) {
   // Warns users whose chosen AI model disappeared from its provider catalog.
   const aiModels = await job("ai-models", () => checkAiModels(env)).catch((e) => ({ error: errMsg(e) || "ai model check failed" }));
 
-  // Fire-and-forget trigger: the updater answers 202 immediately and fans
-  // out every job (workers, D1 schema, AI gateways, subjects) as parallel
-  // self-requests — each leg runs in its own invocation via ctx.waitUntil.
+  // The updater keeps this service-binding request open until its chained
+  // deployment pass has a result. Scheduled handlers may wait up to 15 min;
+  // the updater's HTTP handler has no wall-time limit while this stays open.
   let updater;
   try {
     const res: any = await job("updater-trigger", () => env.UPDATER.fetch("https://updater.internal/api/internal/all", {
       method: "POST",
     }));
-    updater = { status: res.status };
+    const report = await res.json().catch(() => ({}));
+    updater = { status: res.status, completed: report?.completed === true };
+    if (!res.ok || report?.completed === false) {
+      updater.error = report?.error || `updater returned HTTP ${res.status}`;
+      logWarn("cron.daily.updater_failed", { error: updater.error });
+    }
   } catch (e) {
     updater = { error: errMsg(e) || "updater trigger failed" };
     logWarn("cron.daily.updater_failed", { error: updater.error });
@@ -114,27 +119,22 @@ export default {
     return Response.json({ error: "Not found" }, { status: 404 });
   },
 
-  async scheduled(event, env, ctx) {
+  async scheduled(event, env) {
     const cron = event.cron;
     const t0 = Date.now();
     logInfo("cron.scheduled.start", { cron });
-    ctx.waitUntil(
-      (async () => {
-        if (cron === CRON_MIDNIGHT) {
-          await job("trash", () => purgeTrash(env));
-          return;
-        }
-        if (cron === CRON_DAILY) {
-          await runDailyJobs(env);
-          return;
-        }
+    try {
+      if (cron === CRON_MIDNIGHT) {
+        await job("trash", () => purgeTrash(env));
+      } else if (cron === CRON_DAILY) {
+        await runDailyJobs(env);
+      } else {
         await runHourlyJobs(env);
-      })().then(() => {
-        logInfo("cron.scheduled.done", { cron, ms: Date.now() - t0 });
-      }).catch((e) => {
-        logError("cron.scheduled.failed", { cron, ms: Date.now() - t0, error: errMsg(e) });
-        throw e;
-      })
-    );
+      }
+      logInfo("cron.scheduled.done", { cron, ms: Date.now() - t0 });
+    } catch (e) {
+      logError("cron.scheduled.failed", { cron, ms: Date.now() - t0, error: errMsg(e) });
+      throw e;
+    }
   },
 };
