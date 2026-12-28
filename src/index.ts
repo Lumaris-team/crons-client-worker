@@ -1,5 +1,3 @@
-import { checkHomeworks } from "./jobs/homeworks.js";
-import { checkGrades } from "./jobs/grades.js";
 import { notifyPush } from "./jobs/notify.js";
 import { purgeOldTasks } from "./jobs/purge.js";
 import { purgeTrash } from "./jobs/trash_purge.js";
@@ -14,22 +12,18 @@ import { logInfo, logWarn, logError, errMsg, job } from "./log.js";
 // (workers_dev: false). It runs entirely on Cloudflare Cron Triggers:
 //
 //   "0 * * * *"  hourly  → archive tasks/events >7j vers la corbeille
-//                        (ED grades/homeworks sync moved to
-//                        ed-client-worker's own 30-min EDsync cycle)
 //   "0 2 * * *"  daily   → trigger update-client-account via service binding
 //
 // Service bindings used:
-//   ED_CLIENT  → ed-client-worker      (kept for manual /run?job=* debugging)
 //   UPDATER    → update-client-account (worker redeploy trigger)
 //   TIMETABLE  → D1 "timetable"        (tasks / events purge + device_tokens)
-//   SCHOOL_DATA→ D1 "school_data"      (homeworks + ed_marks tables)
 //   SETTINGS   → D1 "settings"         (workspace_prefs + account_notifications)
 //   AI_CLIENT  → ai-client-worker      (live AI model catalogs)
 //
 // Push secrets (optional until configured): APNS_KEY_ID, APNS_TEAM_ID,
 // APNS_AUTH_KEY (+ APNS_TOPIC_* overrides), FCM_SERVICE_ACCOUNT.
-// The /run?job=notify endpoint is the push relay used by ed-client-worker's
-// EDsync — it owns no ED polling anymore.
+// The /run?job=notify endpoint is the push relay used after an ED feed import;
+// this worker owns no ED polling or credential storage.
 
 const CRON_MIDNIGHT = "0 0 * * *";
 const CRON_HOURLY = "0 * * * *";
@@ -37,9 +31,8 @@ const CRON_DAILY = "0 2 * * *";
 
 async function runHourlyJobs(env) {
   const t0 = Date.now();
-  // ED grades/homeworks detection moved into ed-client-worker's EDsync
-  // (every 30 min, session-warm). Running both would double-write ed_marks
-  // and double-notify — signatures have no unique constraint.
+  // ED change detection now runs only when a device submits a filtered feed.
+  // A second server poller would duplicate mirror writes and notifications.
   const purge = await job("purge", () => purgeOldTasks(env)).catch((e) => ({ error: errMsg(e) }));
   // Journal des logins → alertes sécurité dans le centre de notifications.
   const security = await job("security", () => checkSecurity(env)).catch((e) => ({ error: errMsg(e) }));
@@ -99,9 +92,7 @@ export default {
       const t0 = Date.now();
       try {
         let result;
-        if (which === "homeworks") result = await job("homeworks", () => checkHomeworks(env));
-        else if (which === "grades") result = await job("grades", () => checkGrades(env));
-        else if (which === "purge") result = await job("purge", () => purgeOldTasks(env));
+        if (which === "purge") result = await job("purge", () => purgeOldTasks(env));
         else if (which === "trash") result = await job("trash", () => purgeTrash(env));
         else if (which === "notify") {
           const payload = await request.json().catch(() => ({}));
@@ -110,7 +101,8 @@ export default {
         else if (which === "ai-models") result = await job("ai-models", () => checkAiModels(env));
         else if (which === "security") result = await job("security", () => checkSecurity(env));
         else if (which === "update") result = await runDailyJobs(env);
-        else result = { hourly: await runHourlyJobs(env), daily: await runDailyJobs(env) };
+        else if (which === "all") result = { hourly: await runHourlyJobs(env), daily: await runDailyJobs(env) };
+        else return Response.json({ ok:false, error:"unknown_job" }, { status:404 });
         logInfo("cron.manual.done", { job: which, ms: Date.now() - t0 });
         return Response.json({ ok: true, result });
       } catch (e) {

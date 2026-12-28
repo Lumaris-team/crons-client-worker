@@ -7,8 +7,7 @@
   "workers_dev": false,
   "compatibility_flags": ["nodejs_compat"],
 
-  // Internal-only worker: reached exclusively through service bindings
-  // (ED_CLIENT, UPDATER) and Cloudflare Cron Triggers. No public URL,
+  // Internal-only worker: reached through UPDATER and Cloudflare Cron Triggers. No public URL,
   // no static assets.
 
   // Cron Triggers
@@ -27,11 +26,6 @@
       "database_id": "e90910eb-6dd0-4e5e-a6d9-88cae3759dde"
     },
     {
-      "binding": "SCHOOL_DATA",
-      "database_name": "school_data",
-      "database_id": "6261427c-8962-4c0c-91e0-cb667e8f5f13"
-    },
-    {
       "binding": "SUBJECTS_DATA",
       "database_name": "subjects_data",
       "database_id": "76bb4641-3e6b-446e-ba44-61471c028dac"
@@ -45,10 +39,6 @@
 
   // Internal service bindings — no public URL involved
   "services": [
-    {
-      "binding": "ED_CLIENT",
-      "service": "ed-client-worker"
-    },
     {
       "binding": "UPDATER",
       "service": "update-client-account"

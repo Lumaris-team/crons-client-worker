@@ -1,91 +1,35 @@
 # crons-client-worker
 
-Internal **cron worker** for Lumaris — no public URL (`workers_dev: false`),
-reached only through Cloudflare Cron Triggers and service bindings.
+Internal cron and maintenance worker for Lumaris. It has no public URL and is reached through Cloudflare Cron Triggers and service bindings.
 
 ## Triggers
 
-| Cron          | Schedule      | Job                                                        |
-|---------------|---------------|------------------------------------------------------------|
-| `0 * * * *`   | hourly        | Homework diff + D1 purge                                   |
-| `0 2 * * *`   | daily 02:00   | Trigger `update-client-account` via `UPDATER` binding      |
+| Schedule | Job |
+| --- | --- |
+| `0 0 * * *` | Purge expired items from the trash |
+| `0 * * * *` | Purge completed tasks and run security notifications |
+| `0 2 * * *` | Trigger `update-client-account` |
 
-## Hourly jobs
+ÉcoleDirecte sync runs when the site or app imports filtered feeds. This worker does not poll ÉcoleDirecte and no longer owns its D1 tables. The ED mirror worker sends push notifications through the internal `notify` route after a successful device import.
 
-### Homework watch (`src/jobs/homeworks.js`)
+## Maintenance
 
-Fetches `GET /homeworks` (light mode) from `ed-client-worker` through the
-`ED_CLIENT` service binding, flattens the ÉcoleDirecte `cahierdetexte`
-payload, and diffs it against the `homeworks` table in the **`school_data`**
-D1 database.
+The hourly task purge removes tasks and events whose reminder date is more than seven days old. Recurring definitions are preserved. The midnight trash purge removes entries older than thirty days.
 
-Each devoir is stored with a SHA-256 `signature` of its raw JSON:
+At 02:00 the worker POSTs the updater's internal trigger, which responds immediately and runs deployment work in the background.
 
-- **new homework** → row inserted with `is_new = 1`
-- **modified homework** (signature changed — content, done status, date…) →
-  fields updated, `is_new = 1`, `last_changed` set
-- **deleted homework** (vanished from ÉcoleDirecte) → `deleted = 1` **and**
-  `is_new = 1` (the deletion indicator)
-- **reappeared homework** → `deleted = 0`, `is_new = 1`
+## Bindings
 
-Flags stay `1` until acknowledged by a client — there is currently no ack
-endpoint; the frontend will consume `is_new`/`deleted` when the homework UI
-lands.
+| Binding | Type | Target |
+| --- | --- | --- |
+| `UPDATER` | service | `update-client-account` |
+| `AI_CLIENT` | service | `ai-client-worker` |
+| `TIMETABLE` | D1 | `timetable` |
+| `SUBJECTS_DATA` | D1 | `subjects_data` |
+| `settings` | D1 | `settings` |
 
-If ÉcoleDirecte answers `qcm_required` (2FA pending) or an empty list, the
-run is skipped — an empty payload never wipes flags.
+D1 IDs are resolved for the target account by `update-client-account` at deployment time.
 
-### D1 purge (`src/jobs/purge.js`)
+## Manual runs
 
-Permanently deletes rows whose `remind_date` is **more than 7 days** in the
-past, in the `timetable` D1 database:
-
-- `tasks`, `trash_tasks`, `events`, `trash_events`
-- `repeat_tasks` / `repeat_events` are **never** touched
-- rows carrying a recurring `frequency` (`daily`/`weekly`/`monthly`/`yearly`)
-  are preserved even inside the trash tables, so they can still be restored
-
-## Daily job
-
-At 02:00 the worker POSTs `/api/internal/update-workers` on
-`update-client-account` through the `UPDATER` service binding. That endpoint
-replies `202` immediately and runs the full worker redeploy in the
-background (`ctx.waitUntil`), so the cron never blocks on deploy duration.
-
-## Bindings (`wrangler.jsonc`)
-
-| Binding      | Type     | Target                     |
-|--------------|----------|----------------------------|
-| `ED_CLIENT`  | service  | `ed-client-worker`         |
-| `UPDATER`    | service  | `update-client-account`    |
-| `TIMETABLE`  | d1       | `timetable`                |
-| `SCHOOL_DATA`| d1       | `school_data`              |
-
-D1 `database_id` placeholders (`__D1_ID_*__`) are resolved automatically by
-`update-client-account` at deploy time — same convention as the other
-workers.
-
-## Manual run (debug)
-
-Through a service binding only (no public URL):
-
-```bash
-# inside another worker on the same account:
-env.CRONS_CLIENT_WORKER.fetch("https://crons-client-worker.internal/run?job=homeworks", { method: "POST" })
-# job = homeworks | purge | update | all (default)
-```
-
-## Deployment
-
-`crons-client-worker` is part of `update-client-account`'s `CONFIGURATION` — it is deployed
-automatically, **after** `ed-client-worker`, `mega-client-worker`,
-`authentication-client-worker` and `update-client-account` itself (its
-service bindings must exist first).
-
-Prerequisites on first deploy:
-
-```bash
-# school_data D1 must exist (created by the updater if missing) and the
-# homeworks table is auto-created lazily — or apply explicitly:
-wrangler d1 execute school_data --remote --file=./migrations/0001_create_homeworks.sql
-```
+Through an internal service binding, the `/run` route accepts `purge`, `trash`, `notify`, `ai-models`, `security`, `update` or `all`. Retired `grades` and `homeworks` polling jobs return `404` and cannot call ÉcoleDirecte.
