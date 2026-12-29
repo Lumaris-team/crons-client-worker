@@ -5,7 +5,6 @@
 // account_notifications). Catalog failures are skipped, never notified, so a
 // provider outage does not produce false alerts.
 
-const PROVIDERS = ["gemini", "groq", "workers", "openai", "anthropic", "openrouter"];
 const KIND = "ai_model_unavailable";
 const DEDUPE_DAYS = 7;
 
@@ -20,8 +19,22 @@ async function loadCatalog(env, provider: string): Promise<Set<string> | null> {
   }
 }
 
+async function loadProviders(env): Promise<Map<string, string> | null> {
+  try {
+    const res = await env.AI_CLIENT.fetch(new Request("https://ai.internal/providers"));
+    const data: any = await res.json().catch(() => ({}));
+    if (!res.ok || !Array.isArray(data?.providers)) return null;
+    return new Map(data.providers.filter((p: any) => p?.enabled !== false)
+      .map((p: any) => [String(p.provider_id || ""), String(p.name || p.provider_id || "")])
+      .filter(([id]) => id));
+  } catch { return null; }
+}
+
 export async function checkAiModels(env) {
   if (!env.settings || !env.AI_CLIENT) return { skipped: "settings or AI_CLIENT binding missing" };
+
+  const providers = await loadProviders(env);
+  if (!providers) return { skipped: "AI provider directory unavailable" };
 
   const { results } = await env.settings.prepare(
     "SELECT user_id, setting, value FROM workspace_prefs WHERE setting LIKE 'ai.%' AND value IS NOT NULL AND (active IS NULL OR active != '0')"
@@ -29,7 +42,7 @@ export async function checkAiModels(env) {
   if (!results || results.length === 0) return { checked: 0, notified: 0 };
 
   const catalogs = new Map<string, Set<string> | null>();
-  for (const p of PROVIDERS) catalogs.set(p, await loadCatalog(env, p));
+  for (const p of providers.keys()) catalogs.set(p, await loadCatalog(env, p));
 
   let notified = 0;
   let checked = 0;
@@ -38,13 +51,14 @@ export async function checkAiModels(env) {
     try { plan = JSON.parse(row.value); } catch { continue; }
     const context = String(row.setting).slice("ai.".length);
     for (const entry of Array.isArray(plan?.providers) ? plan.providers : []) {
-      if (entry?.enabled === false || !entry?.model || !PROVIDERS.includes(entry.provider)) continue;
+      if (entry?.enabled === false || !entry?.model || !providers.has(String(entry.provider || ""))) continue;
       const catalog = catalogs.get(entry.provider);
       if (!catalog) continue; // provider catalog unavailable: no verdict
       checked++;
       if (catalog.has(entry.model)) continue;
 
-      const body = `Le modèle « ${entry.model} » (${entry.provider}) utilisé pour « ${context} » n'est plus disponible. Choisissez un autre modèle dans les préférences IA.`;
+      const providerName = providers.get(entry.provider) || entry.provider;
+      const body = `Le modèle « ${entry.model} » (${providerName}) utilisé pour « ${context} » n'est plus disponible. Choisissez un autre modèle dans les préférences IA.`;
       const dup = await env.settings.prepare(
         `SELECT 1 AS found FROM account_notifications
           WHERE user_id = ? AND kind = ? AND body = ? AND created_at > datetime('now', ?)
