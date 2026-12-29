@@ -18,6 +18,10 @@
 import { logWarn, errMsg } from "./log.js";
 
 const APNS_HOST = "https://api.push.apple.com";
+// Builds run from Xcode get sandbox tokens, refused by the production host.
+const APNS_SANDBOX_HOST = "https://api.sandbox.push.apple.com";
+
+type PushPayload = { title: string; body: string; click?: string; kind?: string; id?: string };
 const APNS_JWT_TTL_S = 50 * 60; // Apple requires < 60 min
 const FCM_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
@@ -72,12 +76,13 @@ async function rsaJwtSign(key: CryptoKey, claims: object): Promise<string> {
 
 // ---------- APNs ----------
 
-let apnsKeyCache: { key: CryptoKey; exp: number } | null = null;
+let apnsTokenCache: { token: string; keyId: string; exp: number } | null = null;
 
 async function apnsProviderToken(env): Promise<string | null> {
   if (!env.APNS_KEY_ID || !env.APNS_TEAM_ID || !env.APNS_AUTH_KEY) return null;
-  if (apnsKeyCache && apnsKeyCache.exp > Date.now()) {
-    // Re-sign anyway — cheap enough and avoids clock edge cases.
+  // Apple rejects provider tokens renewed more than once every 20 minutes.
+  if (apnsTokenCache && apnsTokenCache.keyId === env.APNS_KEY_ID && apnsTokenCache.exp > Date.now()) {
+    return apnsTokenCache.token;
   }
   const key = await crypto.subtle.importKey(
     "pkcs8",
@@ -87,7 +92,9 @@ async function apnsProviderToken(env): Promise<string | null> {
     ["sign"]
   );
   const now = Math.floor(Date.now() / 1000);
-  return jwtSign(key, { alg: "ES256", kid: env.APNS_KEY_ID }, { iss: env.APNS_TEAM_ID, iat: now });
+  const token = await jwtSign(key, { alg: "ES256", kid: env.APNS_KEY_ID }, { iss: env.APNS_TEAM_ID, iat: now });
+  apnsTokenCache = { token, keyId: env.APNS_KEY_ID, exp: (now + APNS_JWT_TTL_S) * 1000 };
+  return token;
 }
 
 function apnsTopic(env, platform: string): string | null {
@@ -95,32 +102,43 @@ function apnsTopic(env, platform: string): string | null {
   return override || BUNDLE_BY_PLATFORM[platform] || null;
 }
 
-async function sendApns(env, token: string, platform: string, payload: { title: string; body: string; click?: string }): Promise<{ ok: boolean; invalid?: boolean }> {
+async function sendApns(env, token: string, platform: string, payload: PushPayload, silent = false): Promise<{ ok: boolean; invalid?: boolean }> {
   const jwt = await apnsProviderToken(env);
   const topic = apnsTopic(env, platform);
   if (!jwt || !topic) return { ok: false };
-  const res = await fetch(`${APNS_HOST}/3/device/${token}`, {
+  if (!/^[0-9a-f]{32,200}$/i.test(token)) return { ok: false, invalid: true };
+  const lumaris: Record<string, string> = { url: payload.click || "lumaris://", kind: payload.kind || "other" };
+  if (payload.id) lumaris.id = payload.id;
+  const headers: Record<string, string> = {
+    authorization: `bearer ${jwt}`,
+    "apns-topic": topic,
+    "apns-push-type": silent ? "background" : "alert",
+    "apns-priority": silent ? "5" : "10",
+    "content-type": "application/json",
+  };
+  // Same id as the local notification: Apple merges both into one.
+  if (payload.id) headers["apns-collapse-id"] = payload.id;
+  const init = {
     method: "POST",
-    headers: {
-      authorization: `bearer ${jwt}`,
-      "apns-topic": topic,
-      "apns-push-type": "alert",
-      "apns-priority": "10",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      aps: {
-        alert: { title: payload.title, body: payload.body },
-        sound: "default",
-      },
-      lumaris: { url: payload.click || "lumaris://" },
-    }),
-  });
-  if (res.status === 200) return { ok: true };
-  // 400 BadDeviceToken / 410 Unregistered → token is dead.
-  if (res.status === 400 || res.status === 410) return { ok: false, invalid: true };
-  const text = await res.text().catch(() => "");
-  logWarn("push.apns.failed", { status: res.status, detail: text.slice(0, 200) });
+    headers,
+    body: JSON.stringify(silent
+      ? { aps: { "content-available": 1 }, lumaris: { ...lumaris, title: payload.title, body: payload.body } }
+      : { aps: { alert: { title: payload.title, body: payload.body }, sound: "default" }, lumaris }),
+  };
+  let status = 0;
+  let reason = "";
+  for (const host of [APNS_HOST, APNS_SANDBOX_HOST]) {
+    const res = await fetch(`${host}/3/device/${token}`, init);
+    if (res.status === 200) return { ok: true };
+    status = res.status;
+    const data: any = await res.json().catch(() => null);
+    reason = String(data?.reason || "");
+    if (reason !== "BadDeviceToken") break;
+  }
+  // Only a token refused by both hosts, or unregistered, is dead. Other 400s
+  // are configuration errors and must not disable the device.
+  if (status === 410 || reason === "BadDeviceToken" || reason === "Unregistered") return { ok: false, invalid: true };
+  logWarn("push.apns.failed", { status, detail: reason.slice(0, 200) });
   return { ok: false };
 }
 
@@ -175,7 +193,7 @@ async function fcmAccessToken(env): Promise<string | null> {
   return data.access_token;
 }
 
-async function sendFcm(env, token: string, payload: { title: string; body: string; click?: string }): Promise<{ ok: boolean; invalid?: boolean }> {
+async function sendFcm(env, token: string, payload: PushPayload, silent = false): Promise<{ ok: boolean; invalid?: boolean }> {
   const cfg = fcmConfig(env);
   const accessToken = await fcmAccessToken(env);
   if (!cfg || !accessToken) return { ok: false };
@@ -185,8 +203,13 @@ async function sendFcm(env, token: string, payload: { title: string; body: strin
     body: JSON.stringify({
       message: {
         token,
-        notification: { title: payload.title, body: payload.body },
-        data: { click: payload.click || "lumaris://" },
+        ...(silent ? {} : { notification: { title: payload.title, body: payload.body } }),
+        data: {
+          click: payload.click || "lumaris://",
+          kind: payload.kind || "other",
+          id: payload.id || "",
+          ...(silent ? { title: payload.title, body: payload.body } : {}),
+        },
         android: { priority: "HIGH" },
       },
     }),
@@ -209,16 +232,16 @@ export function pushConfigured(env): boolean {
   return apns || fcm;
 }
 
-export async function sendPush(env, tokens: { platform: string; push_token: string }[], payload: { title: string; body: string; click?: string }) {
+export async function sendPush(env, tokens: { platform: string; push_token: string; silent?: boolean }[], payload: PushPayload) {
   const result = { sent: 0, failed: 0, invalid: [] as string[] };
   const jobs = tokens.map(async (t) => {
     try {
       const platform = String(t.platform || "").toLowerCase();
       let r;
       if (["ios", "ipados", "macos", "watchos"].includes(platform)) {
-        r = await sendApns(env, t.push_token, platform, payload);
+        r = await sendApns(env, t.push_token, platform, payload, t.silent === true);
       } else if (platform === "android") {
-        r = await sendFcm(env, t.push_token, payload);
+        r = await sendFcm(env, t.push_token, payload, t.silent === true);
       } else {
         return; // windows/unknown — unsupported for now
       }
