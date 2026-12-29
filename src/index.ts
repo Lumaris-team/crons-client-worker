@@ -2,7 +2,6 @@ import { notifyPush } from "./jobs/notify.js";
 import { purgeOldTasks } from "./jobs/purge.js";
 import { purgeTrash } from "./jobs/trash_purge.js";
 import { resetRecurringTasks } from "./jobs/recurrence.js";
-import { checkAiModels } from "./jobs/ai_models.js";
 import { checkSecurity } from "./jobs/security.js";
 import { logInfo, logWarn, logError, errMsg, job } from "./log.js";
 
@@ -12,13 +11,13 @@ import { logInfo, logWarn, logError, errMsg, job } from "./log.js";
 // (workers_dev: false). It runs entirely on Cloudflare Cron Triggers:
 //
 //   "0 * * * *"  hourly  → archive tasks/events >7j vers la corbeille
-//   "0 2 * * *"  daily   → trigger update-client-account via service binding
+//   "0 2 * * *"  daily   → enqueue update-client-account + ai-client-worker jobs
 //
-// Service bindings used:
-//   UPDATER    → update-client-account (worker redeploy trigger)
-//   TIMETABLE  → D1 "timetable"        (tasks / events purge + device_tokens)
-//   SETTINGS   → D1 "settings"         (workspace_prefs + account_notifications)
-//   AI_CLIENT  → ai-client-worker      (live AI model catalogs)
+// Bindings used:
+//   TIMETABLE    → D1 "timetable"  (tasks / events purge + device_tokens)
+//   SETTINGS     → D1 "settings"   (workspace_prefs + account_notifications)
+//   CRON_UPDATER → queue "lumaris-cron-updater" (consumed by update-client-account)
+//   CRON_AI      → queue "lumaris-cron-ai"      (consumed by ai-client-worker)
 //
 // Push secrets (optional until configured): APNS_KEY_ID, APNS_TEAM_ID,
 // APNS_AUTH_KEY (+ APNS_TOPIC_* overrides), FCM_SERVICE_ACCOUNT.
@@ -40,6 +39,28 @@ async function runHourlyJobs(env) {
   return { purge, security };
 }
 
+// Cross-worker cron work goes through Queues: the owning worker consumes the
+// message in its own queue() handler, so scheduled maintenance never competes
+// with client traffic and failed runs are retried by the queue.
+async function enqueueJob(env, binding, payload, warnEvent) {
+  try {
+    await env[binding].send(payload);
+    return { queued: true };
+  } catch (e) {
+    const error = errMsg(e) || "enqueue failed";
+    logWarn(warnEvent, { error });
+    return { error };
+  }
+}
+
+async function enqueueDailyJobs(env) {
+  const [updater, aiModels] = await Promise.all([
+    enqueueJob(env, "CRON_UPDATER", { job: "all" }, "cron.daily.updater_failed"),
+    enqueueJob(env, "CRON_AI", { job: "check-models" }, "cron.daily.ai_models_failed"),
+  ]);
+  return { updater, aiModels };
+}
+
 async function runDailyJobs(env) {
   const t0 = Date.now();
   // Recurring reset must run BEFORE the updater trigger so a redeploy of
@@ -51,34 +72,14 @@ async function runDailyJobs(env) {
     recurrence = { error: errMsg(e) || "recurrence reset failed" };
   }
 
-  // Warns users whose chosen AI model disappeared from its provider catalog.
-  const aiModels = await job("ai-models", () => checkAiModels(env)).catch((e) => ({ error: errMsg(e) || "ai model check failed" }));
-
-  // The updater keeps this service-binding request open until its chained
-  // deployment pass has a result. Scheduled handlers may wait up to 15 min;
-  // the updater's HTTP handler has no wall-time limit while this stays open.
-  let updater;
-  try {
-    const res: any = await job("updater-trigger", () => env.UPDATER.fetch("https://updater.internal/api/internal/all", {
-      method: "POST",
-    }));
-    const report = await res.json().catch(() => ({}));
-    updater = { status: res.status, completed: report?.completed === true };
-    if (!res.ok || report?.completed === false) {
-      updater.error = report?.error || `updater returned HTTP ${res.status}`;
-      logWarn("cron.daily.updater_failed", { error: updater.error });
-    }
-  } catch (e) {
-    updater = { error: errMsg(e) || "updater trigger failed" };
-    logWarn("cron.daily.updater_failed", { error: updater.error });
-  }
+  const queued = await enqueueDailyJobs(env);
   logInfo("cron.daily.done", {
     ms: Date.now() - t0,
     recurrence_error: !!(recurrence as any)?.error,
-    ai_models_error: !!(aiModels as any)?.error,
-    updater_status: updater?.status ?? null,
+    updater_queued: queued.updater?.queued === true,
+    ai_models_queued: queued.aiModels?.queued === true,
   });
-  return { recurrence, aiModels, updater };
+  return { recurrence, ...queued };
 }
 
 export default {
@@ -103,9 +104,9 @@ export default {
           const payload = await request.json().catch(() => ({}));
           result = await job("notify", () => notifyPush(env, payload || {}));
         }
-        else if (which === "ai-models") result = await job("ai-models", () => checkAiModels(env));
+        else if (which === "ai-models") result = await enqueueJob(env, "CRON_AI", { job: "check-models" }, "cron.manual.ai_models_failed");
         else if (which === "security") result = await job("security", () => checkSecurity(env));
-        else if (which === "update") result = await runDailyJobs(env);
+        else if (which === "update") result = await enqueueJob(env, "CRON_UPDATER", { job: "all" }, "cron.manual.updater_failed");
         else if (which === "all") result = { hourly: await runHourlyJobs(env), daily: await runDailyJobs(env) };
         else return Response.json({ ok:false, error:"unknown_job" }, { status:404 });
         logInfo("cron.manual.done", { job: which, ms: Date.now() - t0 });

@@ -36,7 +36,41 @@ function recRule(row) {
   const rec = parseRecurrence(row);
   const freq = rec?.freq || row.frequency || "custom";
   const anchor = row.remind_date ? new Date(row.remind_date) : null;
-  return { rec, freq, anchor: anchor && !isNaN(anchor.getTime()) ? anchor : null };
+  return {
+    rec,
+    freq,
+    anchor: anchor && !isNaN(anchor.getTime()) ? anchor : null,
+    includeRanges: parsePeriodRanges(row.periods),
+    excludeRanges: parsePeriodRanges(row.excludes_periods),
+  };
+}
+
+function parsePeriodRanges(value) {
+  let entries = value;
+  if (typeof entries === "string") {
+    try { entries = JSON.parse(entries); } catch { return []; }
+  }
+  if (!Array.isArray(entries)) return [];
+  const ranges = [];
+  for (const entry of entries) {
+    let start = "", end = "";
+    if (Array.isArray(entry)) [start, end] = entry.map(String);
+    else if (entry && typeof entry === "object") {
+      start = String(entry.start ?? entry.from ?? entry.start_date ?? "");
+      end = String(entry.end ?? entry.to ?? entry.end_date ?? "");
+    } else {
+      const match = String(entry ?? "").match(/^(\d{4}-\d{2}-\d{2})\s*(?:→|->|–|—|\.\.)\s*(\d{4}-\d{2}-\d{2})$/);
+      if (match) [, start, end] = match;
+    }
+    const valid = (day) => /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(`${day}T00:00:00Z`)) && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day;
+    if (!valid(start) || !valid(end)) continue;
+    ranges.push(start <= end ? { start, end } : { start: end, end: start });
+  }
+  return ranges;
+}
+
+function dateInRanges(day, ranges) {
+  return ranges.some(({ start, end }) => day >= start && day <= end);
 }
 
 function ymdUTC(d) { return d.toISOString().slice(0, 10); }
@@ -109,7 +143,11 @@ function isOccDay(rule, ds) {
       }
     }
   }
-  return match && !skipExcluded(rec, ds);
+  if (!match) return false;
+  const { includeRanges = [], excludeRanges = [] } = rule;
+  if (includeRanges.length && !dateInRanges(ds, includeRanges)) return false;
+  if (dateInRanges(ds, excludeRanges)) return false;
+  return !skipExcluded(rec, ds);
 }
 
 function parseDoneDates(v) {
@@ -124,7 +162,7 @@ export function nextPendingDate(row, doneSet, from) {
   if (rule.freq === "custom" || !rule.freq) {
     if (!rule.anchor) return null;
     const ad = ymdUTC(rule.anchor);
-    return ad >= from && !doneSet.has(ad) && !skipExcluded(rule.rec, ad) ? ad : null;
+    return ad >= from && !doneSet.has(ad) && isOccDay(rule, ad) ? ad : null;
   }
   const start = new Date(`${from}T00:00:00Z`);
   const limit = new Date(start.getTime() + HORIZON_DAYS * 86400000);
@@ -150,7 +188,7 @@ export async function resetRecurringTasks(env) {
     let rows = [];
     try {
       const res = await db
-        .prepare(`SELECT task_id, frequency, remind_date, additional_data, done_dates, next_date FROM ${table}`)
+        .prepare(`SELECT task_id, frequency, remind_date, additional_data, periods, excludes_periods, done_dates, next_date FROM ${table}`)
         .all();
       rows = res?.results || [];
     } catch {
@@ -170,8 +208,8 @@ export async function resetRecurringTasks(env) {
       if (doneChanged) pruned += doneSet.size - kept.length;
       if ((row.next_date || null) !== next || doneChanged) {
         stmts.push(
-          db.prepare(`UPDATE ${table} SET next_date = ?, done_dates = ? WHERE task_id = ? AND done_dates IS ? AND additional_data IS ? AND remind_date IS ? AND frequency IS ?`)
-            .bind(next, JSON.stringify(kept), Number(row.task_id), row.done_dates ?? null, row.additional_data ?? null, row.remind_date ?? null, row.frequency ?? null)
+          db.prepare(`UPDATE ${table} SET next_date = ?, done_dates = ? WHERE task_id = ? AND done_dates IS ? AND additional_data IS ? AND remind_date IS ? AND frequency IS ? AND periods IS ? AND excludes_periods IS ?`)
+            .bind(next, JSON.stringify(kept), Number(row.task_id), row.done_dates ?? null, row.additional_data ?? null, row.remind_date ?? null, row.frequency ?? null, row.periods ?? null, row.excludes_periods ?? null)
         );
         updated++;
       }

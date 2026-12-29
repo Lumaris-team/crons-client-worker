@@ -37,17 +37,20 @@
     }
   ],
 
-  // Internal service bindings — no public URL involved
-  "services": [
-    {
-      "binding": "UPDATER",
-      "service": "update-client-account"
-    },
-    {
-      "binding": "AI_CLIENT",
-      "service": "ai-client-worker"
-    }
-  ],
+  // Queue producers — cron work is handed to the owning worker so client
+  // traffic always takes precedence over scheduled maintenance.
+  "queues": {
+    "producers": [
+      {
+        "binding": "CRON_UPDATER",
+        "queue": "lumaris-cron-updater"
+      },
+      {
+        "binding": "CRON_AI",
+        "queue": "lumaris-cron-ai"
+      }
+    ]
+  },
 
   // Observability
   "observability": {
