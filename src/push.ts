@@ -29,8 +29,8 @@ const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const BUNDLE_BY_PLATFORM: Record<string, string> = {
   ios: "com.danielersen.lumaris",
   ipados: "com.danielersen.lumaris",
-  macos: "com.danielersen.lumaris.mac",
-  watchos: "com.danielersen.lumaris.watch",
+  macos: "com.danielersen.lumaris",
+  watchos: "com.danielersen.lumaris.watchkitapp",
 };
 
 function b64url(data: ArrayBuffer | Uint8Array | string): string {
