@@ -37,6 +37,11 @@
     }
   ],
 
+  // Push notifications through the admin account. Uncomment once
+  // notifications-client-worker is deployed on every client account: a binding
+  // to a missing worker blocks the deployment.
+  // "services": [{ "binding": "NOTIFICATIONS", "service": "notifications-client-worker", "entrypoint": "Push" }],
+
   // Queue producers — cron work is handed to the owning worker so client
   // traffic always takes precedence over scheduled maintenance.
   "queues": {

@@ -226,7 +226,10 @@ async function sendFcm(env, token: string, payload: PushPayload, silent = false)
 
 // ---------- public ----------
 
+// With the NOTIFICATIONS binding, the Apple key stays on the admin account and
+// this worker needs no push secret.
 export function pushConfigured(env): boolean {
+  if (env.NOTIFICATIONS) return true;
   const apns = !!(env.APNS_KEY_ID && env.APNS_TEAM_ID && env.APNS_AUTH_KEY);
   const fcm = !!fcmConfig(env);
   return apns || fcm;
@@ -234,6 +237,13 @@ export function pushConfigured(env): boolean {
 
 export async function sendPush(env, tokens: { platform: string; push_token: string; silent?: boolean }[], payload: PushPayload) {
   const result = { sent: 0, failed: 0, invalid: [] as string[] };
+  if (env.NOTIFICATIONS) {
+    const supported = ["ios", "ipados", "macos", "watchos", "android"];
+    const devices = tokens
+      .map(({ platform, push_token, silent }) => ({ platform: String(platform || "").toLowerCase(), push_token, silent: silent === true }))
+      .filter((device) => supported.includes(device.platform));
+    return devices.length ? env.NOTIFICATIONS.send({ ...payload, devices }) : result;
+  }
   const jobs = tokens.map(async (t) => {
     try {
       const platform = String(t.platform || "").toLowerCase();
