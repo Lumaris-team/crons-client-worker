@@ -11,7 +11,8 @@ import { logInfo, logWarn, logError, errMsg, job } from "./log.js";
 // (workers_dev: false). It runs entirely on Cloudflare Cron Triggers:
 //
 //   "0 * * * *"  hourly  → archive tasks/events >7j vers la corbeille
-//   "0 2 * * *"  daily   → enqueue update-client-account + ai-client-worker jobs
+//   "0 0 * * *"  midnight UTC → trash, recurring tasks, then enqueue the
+//                update-client-account + ai-client-worker jobs
 //
 // Bindings used:
 //   TIMETABLE    → D1 "timetable"  (tasks / events purge + device_tokens)
@@ -25,8 +26,6 @@ import { logInfo, logWarn, logError, errMsg, job } from "./log.js";
 // this worker owns no ED polling or credential storage.
 
 const CRON_MIDNIGHT = "0 0 * * *";
-const CRON_HOURLY = "0 * * * *";
-const CRON_DAILY = "0 2 * * *";
 
 async function runHourlyJobs(env) {
   const t0 = Date.now();
@@ -126,8 +125,8 @@ export default {
     logInfo("cron.scheduled.start", { cron });
     try {
       if (cron === CRON_MIDNIGHT) {
-        await job("trash", () => purgeTrash(env));
-      } else if (cron === CRON_DAILY) {
+        // A failed purge is retried the next day: it must not cancel the update.
+        await job("trash", () => purgeTrash(env)).catch((e) => logError("cron.trash.failed", { error: errMsg(e) }));
         await runDailyJobs(env);
       } else {
         await runHourlyJobs(env);
